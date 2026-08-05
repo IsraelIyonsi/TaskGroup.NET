@@ -140,6 +140,7 @@ public class SingleFlightTests
     {
         var flights = new SingleFlight<string, int>();
         var factoryTokenFired = Signal();
+        var factoryRegistered = Signal();
         var release = Signal();
         int executions = 0;
 
@@ -147,6 +148,7 @@ public class SingleFlightTests
         {
             Interlocked.Increment(ref executions);
             await using var registration = ct.Register(() => factoryTokenFired.TrySetResult());
+            factoryRegistered.TrySetResult();
             await release.Done();
             return 99;
         }
@@ -158,6 +160,9 @@ public class SingleFlightTests
         Task<int> second = flights.RunAsync("key", Factory, cts2.Token);
         Task<int> third = flights.RunAsync("key", Factory, cts3.Token);
 
+        // Wait until the factory's registration exists, so the negative assertion below
+        // is checking the real invariant rather than a factory that has not started yet.
+        await factoryRegistered.Done();
         cts1.Cancel();
         cts2.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first.Guarded());
@@ -179,8 +184,19 @@ public class SingleFlightTests
         async Task<int> Factory(CancellationToken ct)
         {
             Interlocked.Increment(ref executions);
-            await using var registration = ct.Register(() => factoryTokenFired.TrySetResult());
-            await AwaitCancellation(ct);
+            try
+            {
+                await AwaitCancellation(ct);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                // Observe the firing from the factory's own cancellation unwind. A token
+                // registration is the wrong observer here: the unwind disposes it, and a
+                // disposed registration can be unregistered before it ever runs.
+                factoryTokenFired.TrySetResult();
+                throw;
+            }
+
             return 0;
         }
 
@@ -197,7 +213,11 @@ public class SingleFlightTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first.Guarded());
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => second.Guarded());
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => third.Guarded());
-        Assert.True(factoryTokenFired.Task.IsCompleted);
+
+        // The invariant is that the flight token fires once the last waiter is gone; the
+        // proving signal is raised by the factory on its own schedule, so await it
+        // instead of asserting it already happened.
+        await factoryTokenFired.Done();
 
         async Task<int> Fresh(CancellationToken ct)
         {
@@ -213,11 +233,13 @@ public class SingleFlightTests
     {
         var flights = new SingleFlight<string, int>();
         var factoryTokenFired = Signal();
+        var factoryRegistered = Signal();
         var release = Signal();
 
         async Task<int> Factory(CancellationToken ct)
         {
             await using var registration = ct.Register(() => factoryTokenFired.TrySetResult());
+            factoryRegistered.TrySetResult();
             await release.Done();
             return 5;
         }
@@ -226,6 +248,7 @@ public class SingleFlightTests
         Task<int> cancellable = flights.RunAsync("key", Factory, cts.Token);
         Task<int> permanent = flights.RunAsync("key", Factory);
 
+        await factoryRegistered.Done();
         cts.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancellable.Guarded());
         Assert.False(factoryTokenFired.Task.IsCompleted);

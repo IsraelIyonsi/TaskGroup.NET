@@ -55,6 +55,7 @@ public class SingleFlightStressTests
             var random = new Random(seed);
             var flights = new SingleFlight<int, int>();
             var factoryTokenFired = Signal();
+            var factoryRegistered = Signal();
             var release = Signal();
             int executions = 0;
 
@@ -62,6 +63,7 @@ public class SingleFlightStressTests
             {
                 Interlocked.Increment(ref executions);
                 await using var registration = ct.Register(() => factoryTokenFired.TrySetResult());
+                factoryRegistered.TrySetResult();
                 await Task.WhenAny(release.Task, factoryTokenFired.Task).Guarded();
                 ct.ThrowIfCancellationRequested();
                 return 42;
@@ -74,6 +76,10 @@ public class SingleFlightStressTests
                 sources[i] = new CancellationTokenSource();
                 calls[i] = flights.RunAsync(seed, Factory, sources[i].Token);
             }
+
+            // The invariants below observe a signal set by the factory's own token
+            // registration; make sure that registration exists before any cancellation.
+            await factoryRegistered.Done();
 
             bool[] cancelPlan = new bool[Waiters];
             for (int i = 0; i < Waiters; i++)
@@ -105,7 +111,10 @@ public class SingleFlightStressTests
 
             if (allCancelled)
             {
-                Assert.True(factoryTokenFired.Task.IsCompleted);
+                // The token is cancelled by the last leaving waiter; the signal proving
+                // it is raised by the factory, so await it rather than asserting it
+                // already happened.
+                await factoryTokenFired.Done();
             }
             else
             {
