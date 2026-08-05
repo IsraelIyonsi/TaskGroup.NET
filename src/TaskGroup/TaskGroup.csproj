@@ -1,0 +1,53 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <LangVersion>12</LangVersion>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <RootNamespace>TaskGroups</RootNamespace>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <PackageId>TaskGroup</PackageId>
+    <Version>0.1.0</Version>
+    <Title>TaskGroup</Title>
+    <Authors>Israel Iyonsi</Authors>
+    <Copyright>Copyright (c) 2026 Israel Iyonsi</Copyright>
+    <Description>Structured concurrency primitives for .NET, mirroring Go's golang.org/x/sync: TaskGroup (errgroup semantics: heterogeneous spawn, first error cancels siblings via a linked token, aggregate at join, SetLimit/TryRun bounded concurrency) and SingleFlight (duplicate-call suppression: concurrent callers with the same key share one in-flight execution with per-caller cancellation and reference-counted flight cancellation, nothing cached after completion). Zero unobserved task exceptions under any usage pattern, proven by the test suite. Zero external dependencies.</Description>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <RepositoryUrl>https://github.com/IsraelIyonsi/TaskGroup.NET</RepositoryUrl>
+    <PackageProjectUrl>https://github.com/IsraelIyonsi/TaskGroup.NET</PackageProjectUrl>
+    <PackageTags>structured-concurrency;errgroup;taskgroup;singleflight;concurrency;tasks;async;parallel;cancellation;go</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageReleaseNotes>See https://github.com/IsraelIyonsi/TaskGroup.NET/blob/main/CHANGELOG.md</PackageReleaseNotes>
+    <RepositoryType>git</RepositoryType>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <EmbedUntrackedSources>true</EmbedUntrackedSources>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(GITHUB_ACTIONS)' == 'true'">
+    <ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.SourceLink.GitHub" Version="8.0.0" PrivateAssets="All" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="TaskGroup.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="..\..\README.md" Pack="true" PackagePath="\" />
+    <None Include="..\..\LICENSE" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+</Project>

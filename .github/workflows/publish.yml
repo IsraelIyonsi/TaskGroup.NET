@@ -1,0 +1,59 @@
+name: Publish to NuGet
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Determine package version
+        id: version
+        run: echo "value=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Build
+        run: dotnet build --configuration Release -p:Version=${{ steps.version.outputs.value }}
+
+      - name: Test
+        run: dotnet test --configuration Release --no-build
+
+      - name: Pack
+        run: dotnet pack src/TaskGroup/TaskGroup.csproj --configuration Release --no-build -p:Version=${{ steps.version.outputs.value }} --output artifacts
+
+      - name: NuGet login (OIDC trusted publishing)
+        id: login
+        uses: NuGet/login@v1
+        with:
+          user: iiyonsi
+
+      - name: Push package
+        run: dotnet nuget push artifacts/*.nupkg --api-key ${{ steps.login.outputs.NUGET_API_KEY }} --source https://api.nuget.org/v3/index.json --skip-duplicate
+
+      - name: Push symbol package
+        run: dotnet nuget push artifacts/*.snupkg --api-key ${{ steps.login.outputs.NUGET_API_KEY }} --source https://api.nuget.org/v3/index.json --skip-duplicate
+
+      - name: Verify package is live on NuGet
+        run: |
+          version="${{ steps.version.outputs.value }}"
+          for attempt in $(seq 1 40); do
+            if curl -sfL https://api.nuget.org/v3-flatcontainer/taskgroup/index.json | grep -q "\"$version\""; then
+              echo "TaskGroup $version is live on NuGet."
+              exit 0
+            fi
+            echo "Attempt $attempt: $version not indexed yet; retrying in 15s..."
+            sleep 15
+          done
+          echo "TaskGroup $version did not appear on NuGet within 10 minutes." >&2
+          exit 1
