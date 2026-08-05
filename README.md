@@ -49,10 +49,10 @@ These are the errgroup rules, stated precisely, because concurrency APIs live or
 - **First error wins.** The first fault cancels `group.Token`. `WaitAsync` waits for every task, including tasks spawned after the fault, then rethrows the first fault, same instance, original stack trace. It never throws `AggregateException`. Later faults are not lost: `group.Exceptions` is a snapshot of every recorded fault in completion order.
 - **Cancellation is not an error, unless it is.** An `OperationCanceledException` thrown while `group.Token` is already cancelled is cooperative unwinding and is discarded (observed, never rethrown). An `OperationCanceledException` thrown while the group is not cancelled means something outside the group cancelled your work; it is a real fault and wins first-fault like any other exception.
 - **External cancellation.** Pass a token to the constructor and it links into `group.Token`. If no task faulted but the group was cancelled, `WaitAsync` throws `OperationCanceledException` after all tasks finish, even if every task completed successfully before noticing. Divergence from Go, on purpose: Go's `Wait` cancels the context even on success to release it; here a successful `WaitAsync` leaves `Token` uncancelled and `DisposeAsync` releases the resources instead.
-- **After the join.** Once the group quiesces (a `WaitAsync` completed with no work left) it is done: further `Run` calls throw `InvalidOperationException`. Groups are one-shot, like errgroup.
-- **Disposal.** `await using` is the intended shape. If you dispose without ever calling `WaitAsync`, disposal cancels the group, waits for every task to finish, observes every exception, and does not throw; the faults are still readable from `Exceptions`, but `WaitAsync` is the intended path and disposal-as-completion should be treated as a bug in the caller. Disposal is idempotent. Every exception is always observed internally, so no usage pattern, including abandoning a faulted group without waiting or disposing, ever raises `TaskScheduler.UnobservedTaskException`. The test suite proves this by hooking the event, running the pathological patterns, forcing garbage collection, and asserting zero events.
+- **After the join.** Once the group quiesces (a `WaitAsync` completed with no work left) it is done: further `Run` calls throw `InvalidOperationException`. Groups are one-shot by design; this is stricter than Go, whose errgroup is reusable after `Wait` (see the divergences list below).
+- **Disposal.** `await using` is the intended shape. If you dispose without ever calling `WaitAsync`, disposal cancels the group, waits for every task to finish, observes every exception, and does not throw; the faults are still readable from `Exceptions`, but `WaitAsync` is the intended path and disposal-as-completion should be treated as a bug in the caller. Disposal is idempotent. A `Run` or `TryRun` racing `DisposeAsync`, including from inside a group task, throws `ObjectDisposedException` the moment disposal starts: the spawn is rejected safely and nothing leaks. Every exception is always observed internally, so no usage pattern, including abandoning a faulted group without waiting or disposing, ever raises `TaskScheduler.UnobservedTaskException`. The test suite proves this by hooking the event, running the pathological patterns, forcing garbage collection, and asserting zero events.
 
-### Bounded concurrency: SetLimit, and the deadlock trap
+### Bounded concurrency: SetLimit, and the deadlock traps
 
 `SetLimit(n)` bounds concurrently running tasks, mirroring errgroup: it must be called before the first spawn, a negative value removes the limit, and zero blocks all spawning. At the limit, `Run` blocks the calling thread until a slot frees, exactly like Go's `Go`:
 
@@ -68,7 +68,7 @@ foreach (string id in customerIds)
 await group.WaitAsync();
 ```
 
-**The trap, loudly:** because `Run` blocks at the limit, calling `Run` from inside a group task can deadlock. If every slot is held by tasks that are themselves blocked in `Run`, no slot ever frees, and the group never completes. Go has exactly the same trap and this library mirrors it rather than papering over it, because silently queueing would change the backpressure semantics. The suite contains a timed test proving the deadlock behaves as documented.
+**The first trap, loudly:** because `Run` blocks at the limit, calling `Run` from inside a group task can deadlock. If every slot is held by tasks that are themselves blocked in `Run`, no slot ever frees, and the group never completes. Go has exactly the same trap and this library mirrors it rather than papering over it, because silently queueing would change the backpressure semantics. The suite contains a timed test proving the deadlock behaves as documented.
 
 The safe alternative from inside a group task is `TryRun`, which never blocks and returns `false` when no slot is available (Go's `TryGo`):
 
@@ -81,13 +81,29 @@ group.Run(async ct =>
 });
 ```
 
-Spawning from the thread that will later call `WaitAsync` is always safe: that thread holds no slot.
+**The second trap, just as loudly: pool starvation.** When a limit is set, do not call the blocking `Run` from thread-pool threads (`Task.Run` bodies, ASP.NET request handlers, timer callbacks) while group tasks need the pool to complete. Blocked pool threads starve the very continuations that would free slots - up to permanent deadlock on capped pools, and multi-second stalls on default pools that recover only at thread-injection speed. Use `TryRun` with retry, or spawn from a dedicated non-pool thread. The shape to avoid:
+
+```csharp
+group.SetLimit(2);                          // both slots held by tasks awaiting a signal
+for (int i = 0; i < 8; i++)
+    _ = Task.Run(() => group.Run(work));    // eight pool threads now block inside Run
+// the slot-holders' continuations have no pool thread left to resume on: deadlock
+```
+
+The thread that will later call `WaitAsync` holds no slot, so spawning from it cannot hit the first trap, but the pool-starvation trap above still applies if it is a pool thread.
 
 ### Results
 
 `Run` takes `Func<CancellationToken, Task>` and results flow through captured variables, mirroring errgroup's error-only contract. This is deliberate for v0.1: it keeps the join semantics singular (one first-error, one completion) instead of splitting them across per-task result handles. A result-bearing `TaskGroup<T>` is on the roadmap.
 
 There is no `Func<CancellationToken, ValueTask>` overload, also deliberately: overloading on `Task` and `ValueTask` delegates makes every `group.Run(async ct => ...)` call site a CS0121 ambiguity error. If your work is a `ValueTask`-returning method, wrap it: `group.Run(ct => DoWorkAsync(ct).AsTask())`.
+
+### Divergences from Go, all deliberate
+
+- **Groups are one-shot.** Once a group quiesces, further spawns throw `InvalidOperationException`. Go's errgroup is reusable after `Wait`; a fresh `TaskGroup` is a one-line allocation, and one-shot groups make the quiesce transition deterministic instead of racy.
+- **`SetLimit` is once, before any spawn attempt, ever.** This includes after a rejected `TryRun`. Go allows `SetLimit` whenever no goroutines are currently active; the stricter rule here removes a class of limit-swap races.
+- **A successful `WaitAsync` leaves `Token` uncancelled.** Go's `Wait` cancels the group context even on success, to release it; here `DisposeAsync` releases the resources instead, so a success is distinguishable from a cancellation.
+- **External cancellation surfaces.** If the group was cancelled and no task faulted, `WaitAsync` throws `OperationCanceledException` even when every task completed successfully. Go's `Wait` returns nil unless a goroutine returned the context error.
 
 ## SingleFlight
 
@@ -125,10 +141,11 @@ There is no zero-allocation claim here because it would be false.
 
 ## Testing
 
-The suite (89 tests) is deterministic: coordination is done with `TaskCompletionSource` choreography, not sleep races. It includes ports of the semantics from Go's `errgroup_test.go` (zero groups, first-error-wins, WithContext cancellation, TryGo, GoLimit), thousand-caller SingleFlight storms asserting exactly one execution, seeded random cancellation storms asserting the flight-token invariants, and the unobserved-exception proof described above. Every code sample in this README compiles and runs as pasted, enforced by the suite.
+The suite (90 tests) is deterministic: coordination is done with `TaskCompletionSource` choreography, not sleep races. It includes ports of the semantics from Go's `errgroup_test.go` (zero groups, first-error-wins, WithContext cancellation, TryGo, GoLimit), thousand-caller SingleFlight storms asserting exactly one execution, seeded random cancellation storms asserting the flight-token invariants, and the unobserved-exception proof described above. Every code sample in this README compiles and runs as pasted, enforced by the suite.
 
 ## Roadmap
 
+- `RunAsync`: asynchronous slot acquisition under `SetLimit`, the structural fix for both blocking-`Run` traps (no blocked caller thread, so neither self-deadlock nor pool starvation can occur).
 - `TaskGroup<T>`: a result-bearing group once the right join shape is settled.
 - `AsyncLock` and `AsyncLazy` successor primitives, kept out of v0.1 to keep the Go mirror tight.
 - .NET Framework / netstandard2.0 multi-targeting if there is demand.

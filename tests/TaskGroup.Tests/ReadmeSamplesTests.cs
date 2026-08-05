@@ -162,4 +162,23 @@ public class ReadmeSamplesTests
         await group.WaitAsync().Guarded();
         Assert.False(spawnedMore);
     }
+
+    [Fact]
+    public void PoolStarvationTrapSketch_CompilesAsPasted_ButIsNeverExecuted()
+    {
+        // The README's pool-starvation sketch deadlocks by design, which is exactly what
+        // it warns about, so the suite verifies it compiles without ever invoking it.
+        Action<TaskGroup, Func<CancellationToken, Task>> sketch = PoolStarvationDeadlockShape;
+        Assert.NotNull(sketch);
+    }
+
+    private static void PoolStarvationDeadlockShape(TaskGroup group, Func<CancellationToken, Task> work)
+    {
+        // README pool-starvation sketch, verbatim.
+        group.SetLimit(2);                          // both slots held by tasks awaiting a signal
+        for (int i = 0; i < 8; i++)
+            _ = Task.Run(() => group.Run(work));    // eight pool threads now block inside Run
+        // the slot-holders' continuations have no pool thread left to resume on: deadlock
+        // End of README pool-starvation sketch.
+    }
 }

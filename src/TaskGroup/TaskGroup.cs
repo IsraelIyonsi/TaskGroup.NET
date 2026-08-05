@@ -113,6 +113,24 @@ public sealed class TaskGroup : IAsyncDisposable
     /// a negative value removes the limit, zero prevents any task from starting, and the
     /// limit must be set before the first <see cref="Run"/> or <see cref="TryRun"/>.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Setting a limit makes <see cref="Run"/> block at saturation, which opens two traps.
+    /// First, self-deadlock: a group task calling <see cref="Run"/> while every slot is
+    /// held by tasks that are themselves blocked in <see cref="Run"/> waits forever,
+    /// exactly like Go. Second, pool starvation: blocking <see cref="Run"/> calls made
+    /// from thread-pool threads (<c>Task.Run</c> bodies, ASP.NET request handlers, timer
+    /// callbacks) pin pool threads while group tasks need the pool to complete, starving
+    /// the very continuations that would free slots, up to permanent deadlock on capped
+    /// pools. Use <see cref="TryRun"/> from inside group tasks and from pool threads, or
+    /// spawn from a dedicated non-pool thread.
+    /// </para>
+    /// <para>
+    /// The once-before-any-spawn rule is stricter than Go, which allows <c>SetLimit</c>
+    /// whenever no goroutines are active: here a rejected <see cref="TryRun"/> also
+    /// counts as a spawn attempt and locks the limit.
+    /// </para>
+    /// </remarks>
     /// <param name="limit">Maximum concurrent tasks; negative for unlimited.</param>
     /// <exception cref="InvalidOperationException">Work was already spawned on this group.</exception>
     /// <exception cref="ObjectDisposedException">The group was disposed.</exception>
@@ -134,9 +152,23 @@ public sealed class TaskGroup : IAsyncDisposable
     /// <summary>
     /// Spawns <paramref name="work"/> immediately on the thread pool, passing the group's
     /// <see cref="Token"/>. If a limit is set and saturated, blocks the calling thread until
-    /// a slot frees, exactly like errgroup's <c>Go</c>; see the class remarks for the
-    /// deadlock trap this implies and use <see cref="TryRun"/> from inside group tasks.
+    /// a slot frees, exactly like errgroup's <c>Go</c>; see the remarks for the two
+    /// deadlock traps this implies and use <see cref="TryRun"/> from inside group tasks.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// With <see cref="SetLimit"/> active, a blocked <see cref="Run"/> is released only by
+    /// a freed slot; cancellation of the group token does not unblock a blocked
+    /// <see cref="Run"/>. Two traps follow. Self-deadlock: calling <see cref="Run"/> from
+    /// inside a group task while every slot is held by tasks blocked the same way waits
+    /// forever, exactly like Go. Pool starvation: calling the blocking <see cref="Run"/>
+    /// from thread-pool threads (<c>Task.Run</c> bodies, ASP.NET request handlers, timer
+    /// callbacks) while group tasks need the pool to complete pins the pool threads that
+    /// the slot-holders' continuations need to resume on, up to permanent deadlock on
+    /// capped pools. Use <see cref="TryRun"/> with retry, or spawn from a dedicated
+    /// non-pool thread.
+    /// </para>
+    /// </remarks>
     /// <param name="work">The asynchronous work to run.</param>
     /// <exception cref="ArgumentNullException"><paramref name="work"/> is null.</exception>
     /// <exception cref="InvalidOperationException">The group already quiesced.</exception>

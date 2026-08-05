@@ -16,7 +16,7 @@
     <Title>TaskGroup</Title>
     <Authors>Israel Iyonsi</Authors>
     <Copyright>Copyright (c) 2026 Israel Iyonsi</Copyright>
-    <Description>Structured concurrency primitives for .NET, mirroring Go's golang.org/x/sync: TaskGroup (errgroup semantics: heterogeneous spawn, first error cancels siblings via a linked token, aggregate at join, SetLimit/TryRun bounded concurrency) and SingleFlight (duplicate-call suppression: concurrent callers with the same key share one in-flight execution with per-caller cancellation and reference-counted flight cancellation, nothing cached after completion). Zero unobserved task exceptions under any usage pattern, proven by the test suite. Zero external dependencies.</Description>
+    <Description>Structured concurrency primitives for .NET, mirroring Go's golang.org/x/sync: TaskGroup (errgroup semantics: heterogeneous spawn, first error cancels siblings via a linked token, aggregate at join, SetLimit/TryRun bounded concurrency) and SingleFlight (duplicate-call suppression: concurrent callers with the same key share one in-flight execution with per-caller cancellation and reference-counted flight cancellation, nothing cached after completion). Zero unobserved task exceptions under the pathological usage patterns covered by the suite, proven by hooking TaskScheduler.UnobservedTaskException. Zero external dependencies.</Description>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <RepositoryUrl>https://github.com/IsraelIyonsi/TaskGroup.NET</RepositoryUrl>
     <PackageProjectUrl>https://github.com/IsraelIyonsi/TaskGroup.NET</PackageProjectUrl>

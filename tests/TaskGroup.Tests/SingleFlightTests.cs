@@ -357,7 +357,7 @@ public class SingleFlightTests
         }
 
         await using var group = new TaskGroup();
-        var allJoined = new CountdownEvent(4);
+        using var allJoined = new CountdownEvent(4);
         for (int i = 0; i < 4; i++)
         {
             group.Run(async ct =>
@@ -368,7 +368,7 @@ public class SingleFlightTests
             });
         }
 
-        await Task.Run(() => allJoined.Wait(TestTimeout));
+        Assert.True(await Task.Run(() => allJoined.Wait(TestTimeout)));
         release.TrySetResult();
         await group.WaitAsync().Guarded();
         Assert.Equal(40, total);

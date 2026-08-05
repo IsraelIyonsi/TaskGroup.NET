@@ -53,6 +53,11 @@ public sealed class SingleFlight<TKey, TResult> where TKey : notnull
     /// factory fails. <paramref name="cancellationToken"/> cancels only this caller's wait;
     /// the flight itself is cancelled only when its last waiter cancels.
     /// </summary>
+    /// <remarks>
+    /// A caller that passes <see cref="CancellationToken.None"/> (or any token that cannot
+    /// be cancelled) counts as a permanent waiter: the waiter count can then never reach
+    /// zero before completion, so the flight's token will never fire on that flight.
+    /// </remarks>
     /// <param name="key">The deduplication key.</param>
     /// <param name="factory">Produces the shared result; receives the flight's token.</param>
     /// <param name="cancellationToken">This caller's token.</param>
