@@ -232,4 +232,51 @@ public class TaskGroupLifecycleTests
         fresh.Run(ct => Task.CompletedTask);
         await fresh.WaitAsync().Guarded();
     }
+
+    [Fact]
+    public async Task DisposeAsync_ReleasesTheLinkedTokenRegistration_OnAnExternalToken()
+    {
+        // A group linked to an external token registers on that token; completing with
+        // WaitAsync alone leaves the linked source (and its registration) alive for the
+        // external token's lifetime, while DisposeAsync releases it. This probes the leak
+        // by churning many groups against one long-lived external token and comparing the
+        // memory retained on the leak path against the disposal path. Bounds are generous
+        // so the assertion turns only on the structural difference, not on GC noise.
+        const int Groups = 30_000;
+
+        static async Task<long> RetainedAfterAsync(int groups, bool dispose)
+        {
+            using var external = new CancellationTokenSource();
+            for (int i = 0; i < 4; i++)
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+            }
+
+            long before = GC.GetTotalMemory(forceFullCollection: true);
+            for (int i = 0; i < groups; i++)
+            {
+                var group = new TaskGroup(external.Token);
+                await group.WaitAsync();
+                if (dispose)
+                {
+                    await group.DisposeAsync();
+                }
+            }
+
+            long after = GC.GetTotalMemory(forceFullCollection: true);
+
+            // Keep the external source rooted past the measurement so leaked registrations
+            // are genuinely retained on the leak path.
+            GC.KeepAlive(external);
+            return after - before;
+        }
+
+        long leaked = await RetainedAfterAsync(Groups, dispose: false);
+        long disposed = await RetainedAfterAsync(Groups, dispose: true);
+
+        Assert.True(
+            leaked - disposed > 1_000_000,
+            $"expected the undisposed path to retain far more; leaked={leaked}, disposed={disposed}");
+    }
 }

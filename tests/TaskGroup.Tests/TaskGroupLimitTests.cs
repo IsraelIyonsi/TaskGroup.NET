@@ -245,4 +245,57 @@ public class TaskGroupLimitTests
         await group.WaitAsync().Guarded();
         Assert.Equal(100, completed);
     }
+
+    [Fact]
+    public async Task LimitZero_BlockingRun_BlocksForever()
+    {
+        // A zero limit means no slot ever frees, so the blocking Run never returns. This
+        // documents the behaviour and intentionally leaks one blocked thread pool thread
+        // and the group; TryRun (proven above) is the non-blocking alternative, and
+        // RunAsync awaits the (never-arriving) slot without pinning a thread.
+        var group = new TaskGroup();
+        group.SetLimit(0);
+        Task blockedSpawn = Task.Run(() => group.Run(ct => Task.CompletedTask));
+
+        Task winner = await Task.WhenAny(blockedSpawn, Task.Delay(TimeSpan.FromMilliseconds(300)));
+        Assert.NotSame(blockedSpawn, winner);
+    }
+
+    [Fact]
+    public async Task DisposeAsync_HangsOnABlockedRun_DocumentedTrap()
+    {
+        // Disposal waits for in-flight tasks, so a Run still blocked on a saturated limit
+        // keeps DisposeAsync from completing: cancelling the group token does not unblock
+        // the blocking Run. This is the trap RunAsync makes unreachable. Here it is proven
+        // bounded, then unwound cleanly by freeing the slot so nothing leaks.
+        var group = new TaskGroup();
+        group.SetLimit(1);
+        var holderStarted = Signal();
+        var releaseHolder = Signal();
+        group.Run(async ct =>
+        {
+            holderStarted.TrySetResult();
+            await releaseHolder.Done();
+        });
+        await holderStarted.Done();
+
+        // Spawn a second Run that blocks on the saturated limiter, and confirm it is
+        // genuinely blocked (past the disposed check, now inside limiter.Wait) before
+        // disposing, so the test exercises the hang rather than racing disposal against
+        // the spawn's rejection path.
+        Task blockedSpawn = Task.Run(() => group.Run(ct => Task.CompletedTask));
+        Task blockedWinner = await Task.WhenAny(blockedSpawn, Task.Delay(TimeSpan.FromMilliseconds(200)));
+        Assert.NotSame(blockedSpawn, blockedWinner);
+
+        ValueTask dispose = group.DisposeAsync();
+        Task disposeTask = dispose.AsTask();
+        Task disposeWinner = await Task.WhenAny(disposeTask, Task.Delay(TimeSpan.FromMilliseconds(300)));
+        Assert.NotSame(disposeTask, disposeWinner);
+
+        // Free the slot: the holder completes, the blocked Run is admitted and finishes,
+        // pending drains to zero, and the already-cancelled disposal now completes.
+        releaseHolder.TrySetResult();
+        await blockedSpawn.Guarded();
+        await disposeTask.Guarded();
+    }
 }

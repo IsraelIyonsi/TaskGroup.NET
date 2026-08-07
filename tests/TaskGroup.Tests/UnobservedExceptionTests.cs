@@ -56,8 +56,49 @@ public class UnobservedExceptionTests
         await FaultAfterExternalCancelThenAbandonAsync();
         await TryRunRejectionRacesAsync();
         await DisposeWithoutWaitDuringFaultStormAsync();
+        await RunAsyncFaultStormThenDisposeAsync();
+        await RunAsyncAdmissionCancelledByDisposeAsync();
         await SingleFlightAbandonedFaultingFlightAsync();
         await SingleFlightAllWaitersCancelThenFactoryFaultsAsync();
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static async Task RunAsyncFaultStormThenDisposeAsync()
+    {
+        var group = new TaskGroup();
+        var admissions = new Task[32];
+        for (int i = 0; i < admissions.Length; i++)
+        {
+            admissions[i] = group.RunAsync(async ct =>
+            {
+                await Task.Yield();
+                throw new InvalidOperationException("run-async storm fault");
+            });
+        }
+
+        await Task.WhenAll(admissions);
+        await group.DisposeAsync();
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static async Task RunAsyncAdmissionCancelledByDisposeAsync()
+    {
+        // Admissions blocked on a saturated limit are cancelled when disposal cancels the
+        // group token. The resulting tasks are Canceled, never Faulted, so even abandoning
+        // them raises no unobserved exception; disposal completes without hanging.
+        var group = new TaskGroup();
+        group.SetLimit(1);
+        var holderStarted = Signal();
+        group.Run(async ct =>
+        {
+            holderStarted.TrySetResult();
+            await AwaitCancellation(ct);
+        });
+
+        await holderStarted.Done();
+        _ = group.RunAsync(ct => Task.CompletedTask);
+        _ = group.RunAsync(ct => Task.CompletedTask);
+        await group.DisposeAsync();
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

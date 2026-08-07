@@ -175,6 +175,80 @@ public class SingleFlightStressTests
     }
 
     [Fact]
+    public async Task CancelVsCompletePhotoFinish_EitherOutcome_NeverLeaksOrHangs()
+    {
+        // The caller's cancellation races the factory's completion at the same instant,
+        // exercising the seal-versus-remove-last-waiter window. Awaiting both the caller
+        // and the factory each round guarantees the flight has fully settled before the
+        // next round, so exactly one execution per round is the invariant that proves no
+        // flight leaks and none is double-run.
+        const int Rounds = 3_000;
+        var flights = new SingleFlight<string, int>();
+        int executions = 0;
+        for (int round = 0; round < Rounds; round++)
+        {
+            using var cts = new CancellationTokenSource();
+            var release = Signal();
+            var factoryDone = Signal();
+            Task<int> call = flights.RunAsync("key", async ct =>
+            {
+                Interlocked.Increment(ref executions);
+                try
+                {
+                    await release.Done();
+                    return 1;
+                }
+                finally
+                {
+                    factoryDone.TrySetResult();
+                }
+            }, cts.Token);
+
+            Parallel.Invoke(() => release.TrySetResult(), () => cts.Cancel());
+
+            try
+            {
+                Assert.Equal(1, await call.Guarded());
+            }
+            catch (OperationCanceledException)
+            {
+                // The caller cancelling first is an equally valid outcome.
+            }
+
+            await factoryDone.Done();
+        }
+
+        Assert.Equal(Rounds, executions);
+
+        // A clean call after the storm still starts a fresh flight: nothing was left behind.
+        Assert.Equal(Rounds + 1, await flights.RunAsync("key", async ct =>
+        {
+            await Task.Yield();
+            return Interlocked.Increment(ref executions);
+        }).Guarded());
+    }
+
+    [Fact]
+    public async Task InstantFactoryChurn_SealRemoveThenTryAddWaiter_AllCallersGetTheResult()
+    {
+        // A synchronously completing factory seals its flight almost immediately, so
+        // concurrent callers on the same key routinely find a sealed flight and must retry
+        // GetOrAdd. Across many rounds every caller must still receive the correct result
+        // with no hang and no exception, proving the seal->remove->TryAddWaiter retry path.
+        const int Rounds = 2_000;
+        const int CallersPerRound = 4;
+        var flights = new SingleFlight<int, int>();
+        for (int round = 0; round < Rounds; round++)
+        {
+            int expected = round * 10;
+            var calls = new Task<int>[CallersPerRound];
+            Parallel.For(0, CallersPerRound, j => calls[j] = flights.RunAsync(round, ct => Task.FromResult(expected)));
+            int[] results = await Task.WhenAll(calls).Guarded();
+            Assert.All(results, value => Assert.Equal(expected, value));
+        }
+    }
+
+    [Fact]
     public async Task ManyKeysStorm_FlightsStayIsolatedPerKey()
     {
         const int Keys = 100;

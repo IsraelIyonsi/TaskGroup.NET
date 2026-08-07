@@ -115,6 +115,39 @@ public class ReadmeSamplesTests
     }
 
     [Fact]
+    public async Task RunAsyncSample_BoundedFanOut_WithoutBlockingAThread()
+    {
+        string[] customerIds = Enumerable.Range(1, 40).Select(i => $"cus_{i}").ToArray();
+        var processed = new ConcurrentBag<string>();
+        int active = 0;
+        int maxActive = 0;
+
+        async Task ProcessAsync(string id, CancellationToken ct)
+        {
+            int now = Interlocked.Increment(ref active);
+            InterlockedMax(ref maxActive, now);
+            await Task.Yield();
+            processed.Add(id);
+            Interlocked.Decrement(ref active);
+        }
+
+        // README RunAsync bounded fan-out sample, verbatim.
+        await using var group = new TaskGroup();
+        group.SetLimit(4);
+
+        foreach (string id in customerIds)
+        {
+            await group.RunAsync(ct => ProcessAsync(id, ct)); // awaits a slot, never blocks a thread
+        }
+
+        await group.WaitAsync();
+        // End of README RunAsync bounded fan-out sample.
+
+        Assert.Equal(customerIds.OrderBy(i => i), processed.OrderBy(i => i));
+        Assert.InRange(maxActive, 1, 4);
+    }
+
+    [Fact]
     public async Task SingleFlightSample_CacheStampede_OneDatabaseLoadForAHundredCallers()
     {
         int databaseLoads = 0;

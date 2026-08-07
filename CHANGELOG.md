@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2026-08-07
+
+### Added
+
+- `TaskGroup.RunAsync(Func<CancellationToken, Task> work, CancellationToken? runToken = default)`: a non-blocking spawn that acquires the concurrency slot asynchronously. At a saturated `SetLimit` it awaits a free slot with `SemaphoreSlim.WaitAsync` on the group token instead of blocking the calling thread, so no thread is ever pinned at the limit. This is the structural fix for both documented blocking-`Run` traps: self-deadlock (a group task can spawn without pinning a thread) and pool starvation (no pool thread is blocked inside the spawn). The work runs and faults exactly like `Run`'s: same first-fault-cancels-siblings, same `ExceptionDispatchInfo` same-instance rethrow at `WaitAsync`, same at-most-once slot accounting, same quiesce and disposal interaction, and the same zero-unobserved-exception guarantee. Because the slot wait observes the group token, `DisposeAsync` no longer hangs on a slot-blocked spawn: disposal cancels the token and an awaiting admission is usually cancelled (its returned task throws `OperationCanceledException`, a task-local cancellation never recorded as a group fault and never cancelling siblings). `SemaphoreSlim.WaitAsync` has an inherent race in which a slot freed at the same instant may be handed to a waiter just before its cancellation is observed, so that admission is admitted and runs to completion instead; either way disposal drains and completes cleanly, with no group fault and no unobserved exception. The optional `runToken`, when cancellable, is linked with the group token for the slot wait only, letting a caller abandon its own wait for a slot without cancelling the group. `Run`, `TryRun`, `WaitAsync`, `SetLimit`, and `SingleFlight` behaviour are unchanged.
+
+### Changed
+
+- Documentation corrections. `WaitAsync` XML docs and the README now note that completing a group built on an external token with `WaitAsync` alone leaks the linked-token registration (about 143 bytes per group) for that token's lifetime; always `await using` or `DisposeAsync` to release it, and the default-token path does not leak. `DisposeAsync` XML docs and the README traps section now note that disposal waits for in-flight tasks, so a blocked synchronous `Run` makes `DisposeAsync` hang with it, and that `RunAsync` makes this trap unreachable. The `SingleFlight` semantics reference now states that only an `OperationCanceledException` observed while the flight token is cancelled becomes a cancellation; any other factory `OperationCanceledException` is a fault and fans out to all waiters like any exception. The README "Testing" note now reads "no positive outcome depends on a sleep" (two negative-assertion timeout tests use `Task.Delay`), and the roadmap marks `RunAsync` done while keeping a result-bearing `TaskGroup<T>` deferred.
+
+### Tests
+
+- Nineteen new deterministic tests (suite total 109, up from 90), all `TaskCompletionSource`-choreographed. `RunAsync` coverage: non-blocking behaviour at a saturated limit, no self-deadlock when spawned from inside the only slot holder, unblocking when a sibling frees a slot, first-error-wins, a fault storm, cooperative-cancellation classification, a mixed `Run`/`TryRun`/`RunAsync` limit stress, clean `DisposeAsync` while admissions are awaiting a slot, per-caller `runToken` cancellation, and synchronous argument, quiesced, and disposed guards. The unobserved-exception proof gains a `RunAsync` fault storm and a dispose-cancels-admissions pattern. Regression coverage locks in already-correct behaviour: `SetLimit(0)` blocking `Run` blocks forever (bounded), `DisposeAsync` hangs on a blocked `Run` (bounded, then unwound), `DisposeAsync` releases the external-token registration (memory probe), the `SingleFlight` cancel-versus-complete photo finish, and instant-factory churn hitting the seal-remove-then-retry window.
+
 ## [0.1.0] - 2026-08-05
 
 ### Added

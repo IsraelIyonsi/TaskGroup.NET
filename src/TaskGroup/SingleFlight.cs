@@ -22,6 +22,13 @@ namespace TaskGroups;
 /// Callers that pass a non-cancellable token count as permanent waiters.
 /// </para>
 /// <para>
+/// Only an <see cref="OperationCanceledException"/> the factory throws while the flight
+/// token is cancelled is treated as a cancellation. Any other factory
+/// <see cref="OperationCanceledException"/> (for example one from an unrelated token, or
+/// thrown before the last waiter has left) is a fault: it is fanned out to every current
+/// waiter as the same instance, exactly like any other exception, and the next call retries.
+/// </para>
+/// <para>
 /// <see cref="Forget"/> detaches the current flight, mirroring Go: waiters already on
 /// the old flight still complete with its outcome, while the next <see cref="RunAsync"/>
 /// starts fresh.
